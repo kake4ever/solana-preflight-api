@@ -10,7 +10,7 @@ It combines two sources:
 Built for the Coingecko API × Superteam **Long Tail** hackathon (AI Agents track). All code in this repository was written during the hackathon, starting 3 Dec 2026.
 
 - Live demo: https://solana-preflight.onrender.com/demo/
-- Demo video: https://youtu.be/R5p8zzWjAOk
+- Demo video: https://youtu.be/JyT9kXjADm0
 
 ![Token verdict: a new token gets AVOID](docs/screenshot-verdict.png)
 
