@@ -1,25 +1,62 @@
 # Solana Preflight
 
-A pay-per-call safety layer that AI agents use **before** they act on Solana: explain any transaction, or check any token, paid per request in USDC over [x402](https://docs.x402.org).
+A preflight agent for Solana trades: before an AI agent (or a person) buys a token or signs a swap, it checks the token and the quote and answers **proceed, caution or avoid**, with every reason tied to the data behind it.
+
+It combines two sources:
+
+- **Solana on-chain data** read directly over RPC: mint and freeze authority, Token-2022 extensions, metadata, top holders, token age, and what a transaction actually did.
+- **Coingecko onchain market data**: DEX liquidity, pools and pool age, GeckoTerminal trust score, holder count and distribution, honeypot flag, developer holding, and live token prices.
 
 Built for the Coingecko API × Superteam **Long Tail** hackathon (AI Agents track). All code in this repository was written during the hackathon, starting 3 Dec 2026.
 
-| Endpoint | Default price | Returns |
+- Live demo: https://solana-preflight.onrender.com/demo/
+- Demo video: https://youtu.be/R5p8zzWjAOk
+
+![Token verdict: a new token gets AVOID](docs/screenshot-verdict.png)
+
+## What it does
+
+| Route | Price | What an agent gets |
 |---|---|---|
-| `GET /v1/tx/{signature}/explain` | $0.02 USDC | Plain-English summary plus JSON: type (swap, transfer, mint, failed…), fee payer's net balance changes, programs used, fee, status |
-| `GET /v1/token/{mint}/check` | $0.01 USDC | Mint and freeze authority, risky Token-2022 extensions (permanent delegate, transfer fee, transfer hook, pausable…), metadata mutability, top-holder concentration, token age, and a 0–100 risk score with flags |
+| `GET /agent/token/{mint}/verdict` | free, rate-limited | `proceed` / `caution` / `avoid`, each reason tagged `solana` or `coingecko` with its figure, plus the full on-chain check and Coingecko data |
+| `GET /agent/quote-check?sell=&sellAmount=&buy=&buyAmount=&maxLossPercent=3` | free, rate-limited | `allow` / `block` for a swap quote, comparing both sides with Coingecko onchain prices |
+| `GET /v1/token/{mint}/check` | $0.01 USDC via x402 | on-chain token safety check (no Coingecko data) |
+| `GET /v1/tx/{signature}/explain` | $0.02 USDC via x402 | plain-English and JSON explanation of any transaction (no Coingecko data) |
 
-## Why
+`scripts/preflight-agent.js` is the agent itself: give it a planned swap and it decides on its own whether to go ahead, printing **GO** or **NO-GO** with its reasons and exiting 0 or 1, so a trading bot can gate every swap on it.
 
-Agents are starting to trade and move money on Solana by themselves. Raw transactions are unreadable to them, and long-tail tokens (outside the top 100) are where most traps are. Solana Preflight gives an agent a cheap, machine-readable answer to "what did this do?" and "is this token a trap?" before it acts.
+```bash
+node scripts/preflight-agent.js SOL 1 EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v 40
+# Quote check: BLOCK - You give $60.66 and get $40.00 at Coingecko prices: 34.06% worse than market, above the 3% limit.
+# DECISION: NO-GO (quote is 34.06% worse than market)
+```
 
-## How it works
+## How Coingecko API is used
 
-- **Data:** reads Solana mainnet directly over RPC (parsed transactions, mint accounts, Token-2022 extensions, Metaplex metadata, largest token accounts, signature history). Deterministic, no LLM per call.
-- **Payment:** x402 v2 with the official `@x402/*` SDK. An unpaid call gets HTTP 402 with the price in USDC on Solana; the agent signs, retries and gets the answer. No API key, no account.
-- **Fair billing:** bad input is rejected with 400 before the paywall; an unknown transaction or mint returns 404 and the payment is **not settled**.
-- **Discovery:** each paid route declares x402 Bazaar discovery metadata (input and output examples), plus `/llms.txt` and `/openapi.json`.
-- **Coingecko API:** the free demo page (`/demo/`) shows Coingecko market data (price, market cap, 24h volume and change) for the token next to its on-chain risk verdict, labelled "Data by Coingecko API". Coingecko data is display-only and never resold through the paid API.
+Coingecko data drives the verdict and the quote decision; it is not decoration.
+
+| Coingecko endpoint | Used for |
+|---|---|
+| `/onchain/networks/solana/tokens/{address}?include=top_pools` | Liquidity across pools (`total_reserve_in_usd`), 24h volume, FDV, main pool and its creation time. Under $10k liquidity → **avoid**; under $50k → caution; main pool younger than 24h → caution; no pool → caution. |
+| `/onchain/networks/solana/tokens/{address}/info` | GeckoTerminal trust score (under 30 → caution), holder count and top-10 share (60%+ → caution), honeypot flag (→ avoid), developer holding (10%+ → caution), launchpad bonding-curve status (→ caution). This also fills the holder picture when public RPC refuses `getTokenLargestAccounts` for large tokens. |
+| `/onchain/simple/networks/solana/token_price/{addresses}` | USD price of both sides of a swap, for the quote check and for the "executed vs market" check on an explained swap. |
+
+Every screen and response that shows Coingecko data carries "Data by Coingecko API". Coingecko data is only served on the free, rate-limited agent routes; the paid x402 routes use on-chain data only, so Coingecko data is never resold.
+
+## How Solana is used
+
+- **On-chain data:** reads Solana mainnet over JSON-RPC (parsed transactions, mint accounts, Token-2022 extensions, Metaplex metadata, largest token accounts, signature history). A list of RPC URLs falls back node by node when a public node refuses a method.
+- **Payments:** the paid routes use x402 v2 with the official `@x402/*` SDK. An unpaid call gets HTTP 402 with the price in USDC on Solana; the agent signs a USDC transfer, retries and gets the answer. No API key or account. Bad input is rejected before the paywall, and a not-found result is not settled, so the agent isn't charged.
+- **Discovery:** paid routes declare x402 Bazaar metadata; `/llms.txt` and `/openapi.json` describe every route for agents.
+
+The live deployment takes payments on Solana devnet (test USDC) and reads mainnet data.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Established token: proceed](docs/screenshot-proceed.png) | ![Swap quote blocked](docs/screenshot-quote.png) |
+| ![Swap explained with price check](docs/screenshot-tx.png) | ![x402 payment required](docs/screenshot-402.png) |
 
 ## Run it
 
@@ -27,9 +64,12 @@ Requires Node 20+.
 
 ```bash
 npm ci
-npm test            # 26 tests, offline
-DEV_FREE=1 npm start  # no paywall, local only; open http://localhost:4021/demo/
+npm test               # 34 tests, offline (fake RPC, fake facilitator, fake Coingecko)
+cp .env.example .env   # add COINGECKO_API_KEY to enable the Coingecko-based verdict
+DEV_FREE=1 npm start   # no paywall, local only; open http://localhost:4021/demo/
 ```
+
+Set `COINGECKO_API_KEY` and `COINGECKO_PLAN=pro` for a paid or Analyst key (`demo` for a free demo key). Without a key the verdict uses on-chain facts only and says so.
 
 With the paywall on devnet (test USDC, no real money):
 
@@ -40,24 +80,24 @@ BUYER_KEYPAIR_FILE=./devnet-buyer.json node scripts/try-paid-call.js \
   http://localhost:4021/v1/token/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/check
 ```
 
-`DATA_RPC_URL` takes one RPC URL or a comma-separated list; a call falls back to the next node when one refuses it (public nodes often block `getTokenLargestAccounts`).
-
-To show Coingecko market data on the demo page, set `COINGECKO_API_KEY` (and `COINGECKO_PLAN=pro` for a paid or Analyst key). See `.env.example` for all settings. Never commit `.env`.
+Run the agent against your local server with `PREFLIGHT_URL=http://localhost:4021 node scripts/preflight-agent.js ...`. See `.env.example` for all settings. Never commit `.env`.
 
 ## Layout
 
 ```
-src/server.js        Express app, x402 paywall, free and demo routes
-src/explain.js       transaction explainer
-src/token-check.js   token safety check and risk score
-src/rpc.js           read-only Solana JSON-RPC client
-src/coingecko.js     market context for the demo page
-public/index.html    demo page
-scripts/try-paid-call.js   devnet buyer agent
-test/                node:test suite
-deploy/              systemd unit
+src/server.js         Express app: free agent routes, x402 paid routes, demo
+src/verdict.js        proceed / caution / avoid from Solana + Coingecko facts
+src/quote-check.js    swap quote check against Coingecko prices
+src/coingecko.js      Coingecko onchain client (token data, token info, prices)
+src/token-check.js    on-chain token safety check
+src/explain.js        transaction explainer
+src/rpc.js            read-only Solana JSON-RPC client with fallback
+public/index.html     demo page
+scripts/preflight-agent.js   GO / NO-GO agent for a planned swap
+scripts/try-paid-call.js     devnet x402 buyer
+test/                 node:test suite
 ```
 
-Vietnamese notes: [README.vi.md](README.vi.md).
+Built with AI coding assistance during the hackathon. Vietnamese notes: [README.vi.md](README.vi.md).
 
-Not financial advice. The risk score is a heuristic; a low score does not mean a token is safe.
+Not financial advice. The verdict is a heuristic; "proceed" does not mean a token is safe.
