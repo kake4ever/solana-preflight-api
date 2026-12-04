@@ -36,7 +36,7 @@ export function checkQuote({ sell, sellAmount, buy, buyAmount, maxLossPercent = 
     out.reason = `You give $${out.sell.valueUsd.toFixed(2)} and get $${out.buy.valueUsd.toFixed(2)} at Coingecko prices: ${out.lossPercent}% worse than market, above the ${maxLossPercent}% limit.`;
   } else {
     out.decision = "allow";
-    out.reason = `You give $${out.sell.valueUsd.toFixed(2)} and get $${out.buy.valueUsd.toFixed(2)} at Coingecko prices: ${out.lossPercent}% ${out.lossPercent >= 0 ? "worse" : "better"} than market, within the ${maxLossPercent}% limit.`;
+    out.reason = `You give $${out.sell.valueUsd.toFixed(2)} and get $${out.buy.valueUsd.toFixed(2)} at Coingecko prices: ${Math.abs(out.lossPercent)}% ${out.lossPercent >= 0 ? "worse" : "better"} than market, within the ${maxLossPercent}% limit.`;
   }
   return out;
 }

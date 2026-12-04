@@ -45,6 +45,7 @@
   <div class="tabs">
     <button id="tab-token" class="on" type="button">Token check</button>
     <button id="tab-tx" type="button">Explain transaction</button>
+    <button id="tab-quote" type="button">Check a swap quote</button>
   </div>
   <form id="f">
     <input id="q" autocomplete="off" spellcheck="false" placeholder="Token mint address">
@@ -60,11 +61,20 @@ function setMode(m) {
   mode = m;
   $("#tab-token").classList.toggle("on", m === "token");
   $("#tab-tx").classList.toggle("on", m === "tx");
-  $("#q").placeholder = m === "token" ? "Token mint address" : "Transaction signature";
+  $("#tab-quote").classList.toggle("on", m === "quote");
+  $("#q").placeholder = m === "token" ? "Token mint address" : m === "tx" ? "Transaction signature" : "e.g. 1 SOL -> 55 USDC (amounts and SOL, USDC, USDT or a mint)";
   $("#out").innerHTML = "";
 }
 $("#tab-token").onclick = () => setMode("token");
 $("#tab-tx").onclick = () => setMode("tx");
+$("#tab-quote").onclick = () => setMode("quote");
+const ALIASES = { SOL: "SOL", USDC: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", USDT: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" };
+function quoteUrl(text) {
+  const m = text.match(/^\s*([\d.]+)\s+(\S+)\s*(?:->|to)\s*([\d.]+)\s+(\S+)\s*$/i);
+  if (!m) return null;
+  const tok = (t) => ALIASES[t.toUpperCase()] || t;
+  return `../agent/quote-check?sell=${encodeURIComponent(tok(m[2]))}&sellAmount=${m[1]}&buy=${encodeURIComponent(tok(m[4]))}&buyAmount=${m[3]}`;
+}
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 $("#f").onsubmit = async (e) => {
   e.preventDefault();
@@ -72,10 +82,15 @@ $("#f").onsubmit = async (e) => {
   if (!q) return;
   $("#out").innerHTML = '<div class="card muted">Reading the chain…</div>';
   try {
-    const r = await fetch(`api/${mode}/${encodeURIComponent(q)}`);
+    let url = `api/${mode}/${encodeURIComponent(q)}`;
+    if (mode === "quote") {
+      url = quoteUrl(q);
+      if (!url) { $("#out").innerHTML = '<div class="card">Write it like: 1 SOL -> 55 USDC</div>'; return; }
+    }
+    const r = await fetch(url);
     const d = await r.json();
     if (!r.ok) { $("#out").innerHTML = `<div class="card">${esc(d.message || d.error)}</div>`; return; }
-    $("#out").innerHTML = mode === "token" ? renderToken(d) : renderTx(d);
+    $("#out").innerHTML = mode === "token" ? renderToken(d) : mode === "tx" ? renderTx(d) : renderPriceCheck(d) + `<div class="card"><details><summary>Raw JSON (what an agent receives)</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details></div>`;
   } catch (err) {
     $("#out").innerHTML = `<div class="card">Request failed.</div>`;
   }
@@ -133,7 +148,7 @@ function renderTx(d) {
 function renderPriceCheck(q) {
   const label = { block: "high", allow: "low", unknown: "medium" }[q.decision];
   return `<div class="card verdict ${q.decision === "block" ? "avoid" : q.decision === "allow" ? "proceed" : "caution"}"><b>Swap price check</b> <span class="badge ${label}">${esc(q.decision.toUpperCase())}</span>
-    <p>${esc(q.reason)}</p><p class="muted">${esc(q.note || "")}</p><div class="attr">${esc(q.attribution)}</div></div>`;
+    <p>${esc(q.reason)}</p>${q.sell && q.sell.priceUsd != null ? `<p class="muted">Coingecko prices: sold token $${esc(Number(q.sell.priceUsd).toPrecision(4))}, bought token $${esc(Number(q.buy.priceUsd).toPrecision(4))}.</p>` : ""}<p class="muted">${esc(q.note || "")}</p><div class="attr">${esc(q.attribution)}</div></div>`;
 }
 </script>
 </body>
