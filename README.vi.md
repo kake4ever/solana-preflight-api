@@ -14,7 +14,7 @@ Pay-per-call tools that AI agents use **before** they act on Solana:
 - Free routes: `/` (service info JSON), `/llms.txt`, `/openapi.json`, `/health`, `/demo/` (trang demo cho người, giới hạn 20 lần/giờ/IP).
 
 ## Trạng thái (2026-12-03)
-- 23/23 tests pass (`npm test`), offline với RPC giả và facilitator giả: 402 challenge đúng (devnet USDC `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, amount, payTo, feePayer, Bazaar), luồng trả tiền verify → trả data → settle, không settle khi 404, từ chối payment không hợp lệ.
+- 25/25 tests pass (`npm test`), offline với RPC giả và facilitator giả: 402 challenge đúng (devnet USDC `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, amount, payTo, feePayer, Bazaar), luồng trả tiền verify → trả data → settle, không settle khi 404, từ chối payment không hợp lệ.
 - **Chưa chạy với Solana RPC thật hay facilitator thật**: máy build không ra được mạng Solana. Bước 2 bên dưới là lần chạy thật đầu tiên.
 - Chưa deploy, chưa có ví, chưa list ở đâu.
 
@@ -52,7 +52,7 @@ Script chỉ trả trên devnet và từ chối mọi lần trả > $0.10.
 Xem `.env.example`. Quan trọng:
 - `PAY_TO`: địa chỉ **public** nhận USDC. Server không bao giờ cần private key hay seed phrase.
 - `PAYMENT_NETWORK`: `solana-devnet` hoặc `solana-mainnet` (mainnet mặc định dùng PayAI facilitator, không cần API key).
-- `DATA_RPC_URL`: RPC để đọc chain. Public RPC của Solana bị rate limit; chạy thật nên dùng gói RPC trả phí hoặc free tier của nhà cung cấp RPC.
+- `DATA_RPC_URL`: RPC để đọc chain, một URL hoặc nhiều URL cách nhau bằng dấu phẩy (gọi lỗi thì tự chuyển sang URL kế). Public RPC của Solana bị rate limit; chạy thật nên dùng gói RPC trả phí hoặc free tier của nhà cung cấp RPC.
 - `DEV_FREE=1`: tắt paywall, chỉ để test local; bị chặn trên mainnet.
 
 ## Lên mainnet (việc của Kenny, chưa làm)
@@ -78,7 +78,7 @@ src/coingecko.js    market context cho demo (không nằm trong API trả tiền
 src/config.js       env config
 public/index.html   trang demo
 scripts/try-paid-call.js  buyer agent test trên devnet
-test/               23 tests (node:test)
+test/               25 tests (node:test)
 deploy/             systemd unit
 ```
 

@@ -27,7 +27,7 @@ Requires Node 20+.
 
 ```bash
 npm ci
-npm test            # 23 tests, offline
+npm test            # 25 tests, offline
 DEV_FREE=1 npm start  # no paywall, local only; open http://localhost:4021/demo/
 ```
 
@@ -39,6 +39,8 @@ curl -i http://localhost:4021/v1/token/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTD
 BUYER_KEYPAIR_FILE=./devnet-buyer.json node scripts/try-paid-call.js \
   http://localhost:4021/v1/token/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/check
 ```
+
+`DATA_RPC_URL` takes one RPC URL or a comma-separated list; a call falls back to the next node when one refuses it (public nodes often block `getTokenLargestAccounts`).
 
 To show Coingecko market data on the demo page, set `COINGECKO_API_KEY` (and `COINGECKO_PLAN=pro` for a paid or Analyst key). See `.env.example` for all settings. Never commit `.env`.
 

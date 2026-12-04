@@ -169,7 +169,7 @@ export async function checkToken(rpc, mint, { now = Date.now() } = {}) {
       });
     });
   } catch (err) {
-    flags.push({ id: "holders_unavailable", severity: "info", points: 0, detail: "Holder data was not available from RPC (common for very large tokens on public RPC)." });
+    flags.push({ id: "holders_unavailable", severity: "info", points: 0, detail: "Holder data was not available from the RPC node." });
   }
   const wallets = holders.filter((h) => h.ownerType === "wallet");
   const top1Wallet = wallets[0]?.percentOfSupply ?? 0;

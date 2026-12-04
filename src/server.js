@@ -312,6 +312,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   app.listen(config.port, () => {
     console.log(`[preflight] listening on :${config.port}`);
     console.log(`[preflight] payments: ${config.devFree ? "OFF (DEV_FREE)" : `${config.paymentNetwork} via ${config.facilitatorUrl} to ${config.payTo}`}`);
-    console.log(`[preflight] data RPC: ${config.dataRpcUrl}`);
+    console.log(`[preflight] data RPC: ${config.dataRpcUrl.split(",").map((u) => { try { return new URL(u.trim()).host; } catch { return "?"; } }).join(", ")}`);
   });
 }
