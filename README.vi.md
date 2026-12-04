@@ -14,7 +14,7 @@ Pay-per-call tools that AI agents use **before** they act on Solana:
 - Free routes: `/` (service info JSON), `/llms.txt`, `/openapi.json`, `/health`, `/demo/` (trang demo cho người, giới hạn 20 lần/giờ/IP).
 
 ## Trạng thái (2026-12-03)
-- 34/34 tests pass (`npm test`), offline với RPC giả và facilitator giả: 402 challenge đúng (devnet USDC `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, amount, payTo, feePayer, Bazaar), luồng trả tiền verify → trả data → settle, không settle khi 404, từ chối payment không hợp lệ.
+- 38/38 tests pass (`npm test`), offline với RPC giả và facilitator giả: 402 challenge đúng (devnet USDC `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`, amount, payTo, feePayer, Bazaar), luồng trả tiền verify → trả data → settle, không settle khi 404, từ chối payment không hợp lệ.
 - **Chưa chạy với Solana RPC thật hay facilitator thật**: máy build không ra được mạng Solana. Bước 2 bên dưới là lần chạy thật đầu tiên.
 - Chưa deploy, chưa có ví, chưa list ở đâu.
 
@@ -78,7 +78,7 @@ src/coingecko.js    market context cho demo (không nằm trong API trả tiền
 src/config.js       env config
 public/index.html   trang demo
 scripts/try-paid-call.js  buyer agent test trên devnet
-test/               34 tests (node:test)
+test/               38 tests (node:test)
 deploy/             systemd unit
 ```
 

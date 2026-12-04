@@ -64,7 +64,7 @@ Requires Node 20+.
 
 ```bash
 npm ci
-npm test               # 34 tests, offline (fake RPC, fake facilitator, fake Coingecko)
+npm test               # 38 tests, offline (fake RPC, fake facilitator, fake Coingecko)
 cp .env.example .env   # add COINGECKO_API_KEY to enable the Coingecko-based verdict
 DEV_FREE=1 npm start   # no paywall, local only; open http://localhost:4021/demo/
 ```

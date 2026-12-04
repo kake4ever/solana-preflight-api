@@ -13,15 +13,24 @@ export class RpcError extends Error {
 export function createRpc(urls, { timeoutMs = 15000, fetchImpl = globalThis.fetch } = {}) {
   const list = (Array.isArray(urls) ? urls : String(urls).split(",")).map((u) => u.trim()).filter(Boolean);
   let id = 0;
-  async function call(method, params = []) {
+  // With `nullMeansTryNext`, an empty answer also moves on to the next node: some public
+  // nodes answer null for transactions they have not indexed, which would read as "not found".
+  async function call(method, params = [], { nullMeansTryNext = false } = {}) {
     let lastErr;
+    let sawNull = false;
     for (const url of list) {
       try {
-        return await callOne(url, method, params);
+        const result = await callOne(url, method, params);
+        if (result == null && nullMeansTryNext) {
+          sawNull = true;
+          continue;
+        }
+        return result;
       } catch (err) {
         lastErr = err;
       }
     }
+    if (sawNull) return null;
     throw lastErr ?? new RpcError("No RPC URL configured", "config");
   }
 
@@ -50,10 +59,12 @@ export function createRpc(urls, { timeoutMs = 15000, fetchImpl = globalThis.fetc
   return {
     call,
     getTransaction: (sig) =>
-      call("getTransaction", [
-        sig,
-        { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" },
-      ]),
+      // Version 1 covers legacy, v0 and v1 transactions (about half of PumpSwap swaps are v1).
+      call(
+        "getTransaction",
+        [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "confirmed" }],
+        { nullMeansTryNext: true },
+      ),
     getAccountInfo: (addr) => call("getAccountInfo", [addr, { encoding: "jsonParsed", commitment: "confirmed" }]),
     getMultipleAccounts: (addrs) =>
       call("getMultipleAccounts", [addrs, { encoding: "jsonParsed", commitment: "confirmed" }]),
