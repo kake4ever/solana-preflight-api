@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Preflight</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --text:#e8eaf0; --muted:#9aa3b2; --accent:#7c9cff; --high:#ff6b6b; --med:#ffb84d; --low:#4fd18b; --border:#262b36; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f7fb; --panel:#fff; --text:#141821; --muted:#5b6475; --accent:#3557e0; --border:#e2e6ef; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:820px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  p.lead { color:var(--muted); margin:0 0 20px; }
+  .tabs { display:flex; gap:8px; margin-bottom:12px; }
+  .tabs button { flex:1; padding:10px; border:1px solid var(--border); background:var(--panel); color:var(--text); border-radius:8px; cursor:pointer; }
+  .tabs button.on { border-color:var(--accent); color:var(--accent); }
+  form { display:flex; gap:8px; }
+  input { flex:1; min-width:0; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--panel); color:var(--text); font-family:ui-monospace, monospace; font-size:13px; }
+  form button { padding:10px 16px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; margin-top:16px; }
+  .summary { font-size:17px; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-weight:600; font-size:13px; }
+  .high { background:color-mix(in srgb, var(--high) 20%, transparent); color:var(--high); }
+  .medium { background:color-mix(in srgb, var(--med) 20%, transparent); color:var(--med); }
+  .low { background:color-mix(in srgb, var(--low) 20%, transparent); color:var(--low); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+  .muted { color:var(--muted); font-size:13px; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; color:var(--muted); }
+  .attr { font-size:12px; color:var(--muted); margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Solana Preflight</h1>
+  <p class="lead">Explain any Solana transaction, or check a token before trading. AI agents pay per call with USDC over x402; this demo is free and rate-limited.</p>
+
+  <div class="tabs">
+    <button id="tab-token" class="on" type="button">Token check</button>
+    <button id="tab-tx" type="button">Explain transaction</button>
+  </div>
+  <form id="f">
+    <input id="q" autocomplete="off" spellcheck="false" placeholder="Token mint address">
+    <button type="submit">Check</button>
+  </form>
+  <div id="out"></div>
+  <p class="muted" style="margin-top:24px">Market data: Data by Coingecko API. Not financial advice. On-chain facts and heuristics only. Agents: see <a href="../llms.txt">llms.txt</a> and <a href="../openapi.json">openapi.json</a>.</p>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+let mode = "token";
+function setMode(m) {
+  mode = m;
+  $("#tab-token").classList.toggle("on", m === "token");
+  $("#tab-tx").classList.toggle("on", m === "tx");
+  $("#q").placeholder = m === "token" ? "Token mint address" : "Transaction signature";
+  $("#out").innerHTML = "";
+}
+$("#tab-token").onclick = () => setMode("token");
+$("#tab-tx").onclick = () => setMode("tx");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+$("#f").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $("#q").value.trim();
+  if (!q) return;
+  $("#out").innerHTML = '<div class="card muted">Reading the chain…</div>';
+  try {
+    const r = await fetch(`api/${mode}/${encodeURIComponent(q)}`);
+    const d = await r.json();
+    if (!r.ok) { $("#out").innerHTML = `<div class="card">${esc(d.message || d.error)}</div>`; return; }
+    $("#out").innerHTML = mode === "token" ? renderToken(d) : renderTx(d);
+  } catch (err) {
+    $("#out").innerHTML = `<div class="card">Request failed.</div>`;
+  }
+};
+function renderToken(d) {
+  const name = d.metadata ? `${esc(d.metadata.name)} (${esc(d.metadata.symbol)})` : "Unnamed token";
+  const flags = d.risk.flags.map((f) => `<tr><td><span class="badge ${f.severity === "high" ? "high" : f.severity === "medium" ? "medium" : "low"}">${esc(f.severity)}</span></td><td>${esc(f.detail)}</td></tr>`).join("");
+  const holders = d.topHolders.slice(0, 5).map((h) => `<tr><td>${esc(h.owner ? h.owner.slice(0,4) + "…" + h.owner.slice(-4) : "?")}</td><td>${esc(h.ownerType)}</td><td>${esc(h.percentOfSupply)}%</td></tr>`).join("");
+  let market = "";
+  if (d.market && d.market.listed) {
+    market = `<div class="card"><b>Market</b><br>Price $${esc(d.market.usd)} · 24h ${esc(Number(d.market.change24hPercent ?? 0).toFixed(2))}% · Market cap $${esc(Math.round(d.market.marketCapUsd ?? 0).toLocaleString())}<div class="attr">${esc(d.market.attribution)}</div></div>`;
+  } else if (d.market) {
+    market = `<div class="card muted">Not listed on CoinGecko.<div class="attr">${esc(d.market.attribution)}</div></div>`;
+  }
+  return `<div class="card"><div class="summary">${name}</div>
+    <p>Risk <span class="badge ${esc(d.risk.level)}">${esc(d.risk.level)} · ${esc(d.risk.score)}/100</span></p>
+    <table>${flags || '<tr><td colspan="2">No risk flags found.</td></tr>'}</table></div>
+    ${market}
+    <div class="card"><b>Top holders</b><table><tr><th>Owner</th><th>Type</th><th>Supply</th></tr>${holders}</table>
+    <p class="muted">Supply ${esc(d.supply)} · ${esc(d.program)}${d.activity && d.activity.ageHours != null ? ` · first seen ${esc(d.activity.ageHours)}h ago` : ""}</p></div>
+    <div class="card"><details><summary>Raw JSON (what an agent receives)</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details></div>`;
+}
+function renderTx(d) {
+  const changes = d.feePayerNetChanges.map((c) => `<tr><td>${esc(c.asset)}</td><td>${esc(c.change)}</td></tr>`).join("");
+  const progs = d.programs.map((p) => esc(p.name || p.id.slice(0,4) + "…")).join(", ");
+  return `<div class="card"><div class="summary">${esc(d.summary)}</div>
+    <p><span class="badge ${d.status === "success" ? "low" : "high"}">${esc(d.status)}</span> <span class="muted">${esc(d.type)} · ${esc(d.blockTime || "")}</span></p>
+    <table><tr><th>Fee payer change</th><th></th></tr>${changes || '<tr><td colspan="2">None</td></tr>'}</table>
+    <p class="muted">Programs: ${progs}</p>
+    ${d.notes.length ? `<p class="muted">${d.notes.map(esc).join("<br>")}</p>` : ""}</div>
+    <div class="card"><details><summary>Raw JSON (what an agent receives)</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details></div>`;
+}
+</script>
+</body>
+</html>

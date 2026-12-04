@@ -1,0 +1,317 @@
+// Solana Preflight API: pay-per-call Solana transaction explainer and token safety check for AI agents.
+// Paid routes use x402 (USDC on Solana). Free routes describe the service and serve a rate-limited demo.
+
+import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { paymentMiddleware, x402ResourceServer } from "@x402/express";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { ExactSvmScheme } from "@x402/svm/exact/server";
+import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
+
+import { loadConfig } from "./config.js";
+import { createRpc } from "./rpc.js";
+import { explainTransaction } from "./explain.js";
+import { checkToken, DISCLAIMER } from "./token-check.js";
+import { ADDRESS_RE, SIGNATURE_RE } from "./known.js";
+import { fetchCoinGeckoPrice } from "./coingecko.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// ---- small helpers -------------------------------------------------------
+
+function rateLimiter({ limit, windowMs }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = req.ip ?? "unknown";
+    const arr = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
+    if (arr.length >= limit) {
+      res.setHeader("Retry-After", Math.ceil(windowMs / 1000));
+      return res.status(429).json({ error: "rate_limited", message: "Too many requests. Try again later." });
+    }
+    arr.push(now);
+    hits.set(key, arr);
+    if (hits.size > 10_000) hits.clear();
+    next();
+  };
+}
+
+class LruCache {
+  constructor(max = 500) {
+    this.max = max;
+    this.map = new Map();
+  }
+  get(k) {
+    if (!this.map.has(k)) return undefined;
+    const v = this.map.get(k);
+    this.map.delete(k);
+    this.map.set(k, v);
+    return v;
+  }
+  set(k, v) {
+    this.map.delete(k);
+    this.map.set(k, v);
+    if (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
+  }
+}
+
+// Reject malformed input BEFORE the paywall, so an agent never pays for a request that cannot succeed.
+function validateParam(name, re, label) {
+  return (req, res, next) => {
+    const v = req.params[name];
+    if (!re.test(v)) return res.status(400).json({ error: "bad_request", message: `Not a valid Solana ${label}.` });
+    next();
+  };
+}
+
+// ---- service logic shared by paid and demo routes ------------------------
+
+export function createService(rpc) {
+  const txCache = new LruCache(1000);
+  const tokenCache = new LruCache(500);
+  const TOKEN_TTL_MS = 60_000;
+
+  return {
+    async explain(sig) {
+      const hit = txCache.get(sig);
+      if (hit) return hit;
+      const tx = await rpc.getTransaction(sig);
+      if (!tx) return null;
+      const out = explainTransaction(tx, sig);
+      txCache.set(sig, out); // confirmed transactions do not change
+      return out;
+    },
+    async token(mint) {
+      const hit = tokenCache.get(mint);
+      if (hit && Date.now() - hit.at < TOKEN_TTL_MS) return hit.value;
+      const value = await checkToken(rpc, mint);
+      tokenCache.set(mint, { at: Date.now(), value });
+      return value;
+    },
+  };
+}
+
+function sendError(res, err) {
+  console.error("[preflight]", err?.message ?? err);
+  // 5xx means the paywall does not settle, so the caller is not charged.
+  res.status(503).json({ error: "upstream_unavailable", message: "Solana RPC did not answer. You were not charged." });
+}
+
+// ---- routes config for x402 ---------------------------------------------
+
+const TX_EXAMPLE = {
+  signature: "5h…example",
+  status: "success",
+  type: "swap",
+  summary: "Wallet 7xKX…sAsU swapped 1.5 SOL for 2,000 USDC via Jupiter Aggregator v6. Fee 0.000005 SOL.",
+  feePayerNetChanges: [
+    { asset: "SOL", change: "-1.5" },
+    { asset: "USDC", change: "2000" },
+  ],
+};
+
+const TOKEN_EXAMPLE = {
+  found: true,
+  mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  program: "spl-token",
+  mintAuthority: "BJE5…k6Ff",
+  freezeAuthority: "7dGb…ijB4",
+  risk: { score: 55, level: "high", flags: [{ id: "mint_authority_active", severity: "high" }] },
+  disclaimer: DISCLAIMER,
+};
+
+export function buildRoutes(config) {
+  const accept = (price) => ({
+    scheme: "exact",
+    price,
+    network: config.caip2,
+    payTo: config.payTo,
+    maxTimeoutSeconds: 120,
+  });
+  return {
+    "GET /v1/tx/:signature/explain": {
+      accepts: [accept(config.priceTx)],
+      description:
+        "Explain a Solana transaction in plain English and structured JSON: type (swap, transfer, mint...), who paid what, net balance changes, programs used, fee and status. Not charged if the transaction is not found.",
+      mimeType: "application/json",
+      extensions: declareDiscoveryExtension({
+        pathParams: { signature: "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW" },
+        pathParamsSchema: {
+          type: "object",
+          properties: { signature: { type: "string", description: "Base58 transaction signature" } },
+          required: ["signature"],
+        },
+        output: { example: TX_EXAMPLE },
+      }),
+    },
+    "GET /v1/token/:mint/check": {
+      accepts: [accept(config.priceToken)],
+      description:
+        "Pre-trade safety check for a Solana token mint: mint and freeze authority, Token-2022 risk extensions, metadata mutability, top-holder concentration, age, and a 0-100 risk score with flags. On-chain facts only, not advice.",
+      mimeType: "application/json",
+      extensions: declareDiscoveryExtension({
+        pathParams: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" },
+        pathParamsSchema: {
+          type: "object",
+          properties: { mint: { type: "string", description: "Base58 token mint address" } },
+          required: ["mint"],
+        },
+        output: { example: TOKEN_EXAMPLE },
+      }),
+    },
+  };
+}
+
+// ---- app -----------------------------------------------------------------
+
+export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacilitatorOnStart = true } = {}) {
+  const app = express();
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  const dataRpc = rpc ?? createRpc(config.dataRpcUrl);
+  const service = createService(dataRpc);
+  const routes = buildRoutes(config);
+
+  // Free: health, service description for agents and humans.
+  app.get("/health", (_req, res) => res.json({ ok: true }));
+  app.get("/", (_req, res) => res.json(serviceInfo(config)));
+  app.get("/llms.txt", (_req, res) => res.type("text/plain").send(llmsTxt(config)));
+  app.get("/openapi.json", (_req, res) => res.json(openApi(config)));
+
+  // Validation runs before the paywall.
+  app.get("/v1/tx/:signature/explain", validateParam("signature", SIGNATURE_RE, "transaction signature"));
+  app.get("/v1/token/:mint/check", validateParam("mint", ADDRESS_RE, "mint address"));
+  app.use("/v1", rateLimiter({ limit: config.paidLimitPerMinute, windowMs: 60_000 }));
+
+  if (!config.devFree) {
+    const facilitator = facilitatorClient ?? new HTTPFacilitatorClient({ url: config.facilitatorUrl });
+    const server = new x402ResourceServer(facilitator).register(config.caip2, new ExactSvmScheme());
+    app.use(paymentMiddleware(routes, server, undefined, undefined, syncFacilitatorOnStart));
+  } else {
+    console.warn("[preflight] DEV_FREE=1: paywall is OFF. Never run this way in public.");
+  }
+
+  // Paid handlers (reached only after a verified payment, or in DEV_FREE mode).
+  app.get("/v1/tx/:signature/explain", async (req, res) => {
+    try {
+      const out = await service.explain(req.params.signature);
+      if (!out) return res.status(404).json({ error: "not_found", message: "Transaction not found on this cluster. You were not charged." });
+      res.json(out);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+  app.get("/v1/token/:mint/check", async (req, res) => {
+    try {
+      const out = await service.token(req.params.mint);
+      if (!out.found) return res.status(404).json({ error: "not_found", message: `${out.error} You were not charged.` });
+      res.json(out);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // Free, rate-limited demo for humans and hackathon judges. Adds CoinGecko market context, with attribution.
+  const demoLimit = rateLimiter({ limit: config.demoLimitPerHour, windowMs: 3_600_000 });
+  app.use("/demo", express.static(path.join(__dirname, "..", "public")));
+  app.get("/demo/api/tx/:signature", demoLimit, validateParam("signature", SIGNATURE_RE, "transaction signature"), async (req, res) => {
+    try {
+      const out = await service.explain(req.params.signature);
+      if (!out) return res.status(404).json({ error: "not_found" });
+      res.json(out);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+  app.get("/demo/api/token/:mint", demoLimit, validateParam("mint", ADDRESS_RE, "mint address"), async (req, res) => {
+    try {
+      const out = await service.token(req.params.mint);
+      if (!out.found) return res.status(404).json({ error: "not_found", message: out.error });
+      const market = await fetchCoinGeckoPrice(req.params.mint, config, fetchImpl).catch(() => null);
+      res.json({ ...out, market });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  return app;
+}
+
+// ---- descriptions --------------------------------------------------------
+
+function serviceInfo(config) {
+  return {
+    name: "Solana Preflight API",
+    description: "Pay-per-call Solana transaction explainer and token safety check for AI agents. Pay with USDC over x402.",
+    payment: {
+      protocol: "x402 v2",
+      network: config.caip2,
+      networkName: config.paymentNetwork,
+      asset: "USDC",
+      payTo: config.devFree ? null : config.payTo,
+    },
+    endpoints: [
+      { method: "GET", path: "/v1/tx/{signature}/explain", price: config.priceTx },
+      { method: "GET", path: "/v1/token/{mint}/check", price: config.priceToken },
+    ],
+    chargedOnlyOnSuccess: true,
+    docs: { openapi: `${config.publicBaseUrl}/openapi.json`, llms: `${config.publicBaseUrl}/llms.txt`, demo: `${config.publicBaseUrl}/demo/` },
+    disclaimer: DISCLAIMER,
+  };
+}
+
+function llmsTxt(config) {
+  return `# Solana Preflight API
+
+> Pay-per-call tools for AI agents working on Solana. Payment: x402 v2, USDC on ${config.paymentNetwork} (${config.caip2}). No API key or account.
+
+## Endpoints
+- GET ${config.publicBaseUrl}/v1/tx/{signature}/explain (${config.priceTx}): plain-English and JSON explanation of a transaction: type, net balance changes, programs, fee, status.
+- GET ${config.publicBaseUrl}/v1/token/{mint}/check (${config.priceToken}): token safety facts and a 0-100 risk score: authorities, Token-2022 extensions, holder concentration, age.
+
+## How to pay
+Call the endpoint. You get HTTP 402 with payment requirements. Sign the USDC payment with an x402 client (for example @x402/fetch with an SVM signer) and retry with the PAYMENT-SIGNATURE header.
+You are not charged when the request fails (4xx/5xx), including transaction or mint not found.
+
+## Notes
+${DISCLAIMER}
+`;
+}
+
+function openApi(config) {
+  const p402 = { description: "Payment required (x402). See PAYMENT-REQUIRED header." };
+  return {
+    openapi: "3.1.0",
+    info: { title: "Solana Preflight API", version: "0.1.0", description: serviceInfo(config).description },
+    servers: [{ url: config.publicBaseUrl }],
+    paths: {
+      "/v1/tx/{signature}/explain": {
+        get: {
+          summary: `Explain a Solana transaction (${config.priceTx} via x402)`,
+          parameters: [{ name: "signature", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Explanation" }, 400: { description: "Bad signature" }, 402: p402, 404: { description: "Not found, not charged" } },
+        },
+      },
+      "/v1/token/{mint}/check": {
+        get: {
+          summary: `Token safety check (${config.priceToken} via x402)`,
+          parameters: [{ name: "mint", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Check result" }, 400: { description: "Bad mint" }, 402: p402, 404: { description: "Not a mint, not charged" } },
+        },
+      },
+    },
+  };
+}
+
+// ---- main ----------------------------------------------------------------
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const config = loadConfig();
+  const app = createApp(config);
+  app.listen(config.port, () => {
+    console.log(`[preflight] listening on :${config.port}`);
+    console.log(`[preflight] payments: ${config.devFree ? "OFF (DEV_FREE)" : `${config.paymentNetwork} via ${config.facilitatorUrl} to ${config.payTo}`}`);
+    console.log(`[preflight] data RPC: ${config.dataRpcUrl}`);
+  });
+}

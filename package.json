@@ -1,0 +1,26 @@
+{
+  "name": "solana-preflight-api",
+  "version": "0.1.0",
+  "description": "Pay-per-call Solana transaction explainer and token safety check for AI agents, paid over x402 (USDC on Solana).",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js",
+    "dev": "DEV_FREE=1 node src/server.js"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@solana/kit": "8.6.0",
+    "@x402/core": "2.33.0",
+    "@x402/express": "2.33.0",
+    "@x402/extensions": "2.33.0",
+    "@x402/fetch": "2.33.0",
+    "@x402/svm": "2.33.0",
+    "express": "4.22.3"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
+}
