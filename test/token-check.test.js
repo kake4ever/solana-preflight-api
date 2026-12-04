@@ -52,7 +52,7 @@ test("a dangerous Token-2022 token scores high with clear flags", async () => {
   const whale = addr();
   const whaleAcct = addr();
   const poolAcct = addr();
-  const poolPda = addr(); // no account at this address -> program-derived
+  const poolPda = await metadataPda(addr()); // off-curve, no account -> program-derived
   const rpc = fakeRpc({
     accounts: {
       [mint]: mintAccount({
@@ -106,4 +106,17 @@ test("USDC's issuer authorities are reported as expected, not as a trap", async 
   assert.ok(ids.includes("issuer_controlled_stablecoin"));
   assert.ok(!ids.includes("mint_authority_active"));
   assert.ok(out.risk.score < 20);
+});
+
+test("an on-curve owner with no SOL account still counts as a wallet", async () => {
+  const mint = addr();
+  const emptyWallet = "6YgWj2Vp2MtZSJU4bFgWDp1d6m93puKA75M4imFj33Cr"; // on-curve
+  const acct = addr();
+  const rpc = fakeRpc({
+    accounts: { [mint]: mintAccount(), [acct]: tokenAccount(emptyWallet, mint) },
+    largest: { [mint]: [{ address: acct, amount: "300000000000" }] },
+  });
+  const out = await checkToken(rpc, mint, { now: 1764720000000 });
+  assert.equal(out.topHolders[0].ownerType, "wallet");
+  assert.ok(out.risk.flags.some((f) => f.id === "whale_wallet"));
 });

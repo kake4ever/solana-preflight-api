@@ -1,7 +1,7 @@
 // Pre-trade safety check for a Solana token mint, from on-chain data only.
 // Reports facts and risk flags. It is not investment advice and does not say buy or sell.
 
-import { address, getAddressEncoder, getProgramDerivedAddress } from "@solana/kit";
+import { address, getAddressEncoder, getProgramDerivedAddress, isOffCurveAddress } from "@solana/kit";
 import { METADATA_PROGRAM, MINTS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./known.js";
 import { formatUnits } from "./explain.js";
 
@@ -66,6 +66,14 @@ export function encodeBase58(bytes) {
     s = "1" + s;
   }
   return s;
+}
+
+function isOffCurve(a) {
+  try {
+    return isOffCurveAddress(address(a));
+  } catch {
+    return true;
+  }
 }
 
 function pct(part, whole) {
@@ -157,9 +165,12 @@ export async function checkToken(rpc, mint, { now = Date.now() } = {}) {
       : [];
     top.forEach((a, i) => {
       const owner = owners[i];
-      const ownerProgram = ownerAccts[i]?.owner ?? null;
-      // A wallet is owned by the System Program. A missing owner account usually means a program-derived address.
-      const ownerType = ownerProgram === SYSTEM_PROGRAM ? "wallet" : "program_or_pda";
+      const ownerAcct = ownerAccts[i] ?? null;
+      // A wallet is a System-owned account, or an on-curve address with no SOL left (no account).
+      // Off-curve addresses are program-derived (pools, vaults, lockers).
+      let ownerType = "program_or_pda";
+      if (ownerAcct) ownerType = ownerAcct.owner === SYSTEM_PROGRAM ? "wallet" : "program_or_pda";
+      else if (owner && !isOffCurve(owner)) ownerType = "wallet";
       holders.push({
         tokenAccount: a.address,
         owner,
