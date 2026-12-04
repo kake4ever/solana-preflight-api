@@ -11,10 +11,12 @@ import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 
 import { loadConfig } from "./config.js";
 import { createRpc } from "./rpc.js";
+import { buildVerdict } from "./verdict.js";
+import { checkQuote, priceMint, swapLegs, DEFAULT_MAX_LOSS_PERCENT } from "./quote-check.js";
 import { explainTransaction } from "./explain.js";
 import { checkToken, DISCLAIMER } from "./token-check.js";
 import { ADDRESS_RE, SIGNATURE_RE } from "./known.js";
-import { fetchCoinGeckoPrice } from "./coingecko.js";
+import { COINGECKO_ATTRIBUTION, fetchOnchainPrices, fetchOnchainToken } from "./coingecko.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -215,21 +217,72 @@ export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacil
   // Free, rate-limited demo for humans and hackathon judges. Adds CoinGecko market context, with attribution.
   const demoLimit = rateLimiter({ limit: config.demoLimitPerHour, windowMs: 3_600_000 });
   app.use("/demo", express.static(path.join(__dirname, "..", "public")));
+  // Free preflight agent routes. They combine Solana on-chain facts with Coingecko onchain data,
+  // so they are never paywalled: Coingecko data is not resold. Shared hourly limit with the demo.
+  async function agentToken(mint) {
+    const check = await service.token(mint);
+    if (!check.found) return { status: 404, body: { error: "not_found", message: check.error } };
+    const coingecko = await fetchOnchainToken(mint, config, fetchImpl).catch(() => ({
+      attribution: COINGECKO_ATTRIBUTION,
+      available: false,
+    }));
+    return { status: 200, body: { verdict: buildVerdict(check, coingecko), check, coingecko } };
+  }
+  async function agentTxPriceCheck(explained, maxLossPercent) {
+    if (!explained || explained.type !== "swap") return null;
+    const legs = swapLegs(explained);
+    if (!legs) return null;
+    const prices = await fetchOnchainPrices([priceMint(legs.sell), priceMint(legs.buy)], config, fetchImpl).catch(() => null);
+    if (!prices) return null;
+    return {
+      ...checkQuote({ ...legs, maxLossPercent }, prices),
+      note: "Compared with Coingecko prices now, not at the time of the swap.",
+      attribution: COINGECKO_ATTRIBUTION,
+    };
+  }
+  const maxLoss = (q) => {
+    const n = Number(q);
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? n : DEFAULT_MAX_LOSS_PERCENT;
+  };
+
+  app.get("/agent/token/:mint/verdict", demoLimit, validateParam("mint", ADDRESS_RE, "mint address"), async (req, res) => {
+    try {
+      const out = await agentToken(req.params.mint);
+      res.status(out.status).json(out.body);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+  app.get("/agent/quote-check", demoLimit, async (req, res) => {
+    const { sell, buy } = req.query;
+    const sellAmount = Number(req.query.sellAmount);
+    const buyAmount = Number(req.query.buyAmount);
+    const okMint = (m) => m === "SOL" || ADDRESS_RE.test(String(m ?? ""));
+    if (!okMint(sell) || !okMint(buy) || !(sellAmount > 0) || !(buyAmount > 0))
+      return res.status(400).json({ error: "bad_request", message: "Need sell, sellAmount, buy, buyAmount (mint addresses or SOL, positive amounts)." });
+    try {
+      const prices = await fetchOnchainPrices([priceMint(sell), priceMint(buy)], config, fetchImpl);
+      if (!prices) return res.status(503).json({ error: "coingecko_not_configured" });
+      res.json({ ...checkQuote({ sell, sellAmount, buy, buyAmount, maxLossPercent: maxLoss(req.query.maxLossPercent) }, prices), attribution: COINGECKO_ATTRIBUTION });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
   app.get("/demo/api/tx/:signature", demoLimit, validateParam("signature", SIGNATURE_RE, "transaction signature"), async (req, res) => {
     try {
       const out = await service.explain(req.params.signature);
       if (!out) return res.status(404).json({ error: "not_found" });
-      res.json(out);
+      const priceCheck = await agentTxPriceCheck(out, DEFAULT_MAX_LOSS_PERCENT).catch(() => null);
+      res.json({ ...out, priceCheck });
     } catch (err) {
       sendError(res, err);
     }
   });
   app.get("/demo/api/token/:mint", demoLimit, validateParam("mint", ADDRESS_RE, "mint address"), async (req, res) => {
     try {
-      const out = await service.token(req.params.mint);
-      if (!out.found) return res.status(404).json({ error: "not_found", message: out.error });
-      const market = await fetchCoinGeckoPrice(req.params.mint, config, fetchImpl).catch(() => null);
-      res.json({ ...out, market });
+      const out = await agentToken(req.params.mint);
+      res.status(out.status).json(out.body);
     } catch (err) {
       sendError(res, err);
     }
@@ -270,6 +323,10 @@ function llmsTxt(config) {
 - GET ${config.publicBaseUrl}/v1/tx/{signature}/explain (${config.priceTx}): plain-English and JSON explanation of a transaction: type, net balance changes, programs, fee, status.
 - GET ${config.publicBaseUrl}/v1/token/{mint}/check (${config.priceToken}): token safety facts and a 0-100 risk score: authorities, Token-2022 extensions, holder concentration, age.
 
+## Free preflight agent (Solana on-chain + Coingecko onchain data, rate-limited, not paywalled)
+- GET ${config.publicBaseUrl}/agent/token/{mint}/verdict: proceed / caution / avoid, with every reason tagged by source (Solana on-chain or Coingecko) and the figure behind it. Uses Coingecko liquidity, pools, GT score, holder distribution and honeypot data. Data by Coingecko API.
+- GET ${config.publicBaseUrl}/agent/quote-check?sell={mint|SOL}&sellAmount=&buy={mint|SOL}&buyAmount=&maxLossPercent=3: allow or block a swap quote by comparing both sides with Coingecko onchain prices. Data by Coingecko API.
+
 ## How to pay
 Call the endpoint. You get HTTP 402 with payment requirements. Sign the USDC payment with an x402 client (for example @x402/fetch with an SVM signer) and retry with the PAYMENT-SIGNATURE header.
 You are not charged when the request fails (4xx/5xx), including transaction or mint not found.
@@ -298,6 +355,20 @@ function openApi(config) {
           summary: `Token safety check (${config.priceToken} via x402)`,
           parameters: [{ name: "mint", in: "path", required: true, schema: { type: "string" } }],
           responses: { 200: { description: "Check result" }, 400: { description: "Bad mint" }, 402: p402, 404: { description: "Not a mint, not charged" } },
+        },
+      },
+      "/agent/token/{mint}/verdict": {
+        get: {
+          summary: "Free preflight verdict: proceed, caution or avoid, from Solana on-chain facts plus Coingecko onchain data (Data by Coingecko API)",
+          parameters: [{ name: "mint", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Verdict, on-chain check and Coingecko data" }, 404: { description: "Not a mint" }, 429: { description: "Rate limited" } },
+        },
+      },
+      "/agent/quote-check": {
+        get: {
+          summary: "Free swap quote check against Coingecko onchain prices: allow or block (Data by Coingecko API)",
+          parameters: ["sell", "sellAmount", "buy", "buyAmount", "maxLossPercent"].map((name) => ({ name, in: "query", required: name !== "maxLossPercent", schema: { type: "string" } })),
+          responses: { 200: { description: "Decision and USD values" }, 400: { description: "Bad input" }, 429: { description: "Rate limited" } },
         },
       },
     },

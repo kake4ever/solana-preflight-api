@@ -29,12 +29,18 @@
   .muted { color:var(--muted); font-size:13px; }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; color:var(--muted); }
   .attr { font-size:12px; color:var(--muted); margin-top:8px; }
+  .verdict { border-width:2px; }
+  .verdict.avoid { border-color:var(--high); } .verdict.caution { border-color:var(--med); } .verdict.proceed { border-color:var(--low); }
+  .verdict .big { font-size:20px; font-weight:700; }
+  .src { display:inline-block; font-size:11px; padding:1px 7px; border-radius:6px; border:1px solid var(--border); color:var(--muted); margin-right:6px; white-space:nowrap; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-top:8px; }
+  .grid div { font-size:13px; } .grid b { display:block; font-size:16px; }
 </style>
 </head>
 <body>
 <main>
   <h1>Solana Preflight</h1>
-  <p class="lead">Explain any Solana transaction, or check a token before trading. AI agents pay per call with USDC over x402; this demo is free and rate-limited.</p>
+  <p class="lead">A preflight agent for Solana: check a token or a swap before trading. It combines live on-chain data with Coingecko onchain market data into one grounded verdict. AI agents can also pay per call with USDC over x402. This demo is free and rate-limited.</p>
 
   <div class="tabs">
     <button id="tab-token" class="on" type="button">Token check</button>
@@ -74,22 +80,43 @@ $("#f").onsubmit = async (e) => {
     $("#out").innerHTML = `<div class="card">Request failed.</div>`;
   }
 };
+const fmtUsd = (n) => n == null ? "n/a" : "$" + (n >= 1 ? Math.round(n).toLocaleString("en-US") : Number(n).toPrecision(3));
+const sev = (s) => s === "high" ? "high" : s === "medium" ? "medium" : "low";
+function renderVerdict(v) {
+  const rows = v.reasons.filter((r) => r.severity !== "info").map((r) => `<tr><td><span class="badge ${sev(r.severity)}">${esc(r.severity)}</span></td><td><span class="src">${r.source === "coingecko" ? "Coingecko" : "Solana on-chain"}</span>${esc(r.text)}</td></tr>`).join("");
+  const label = { avoid: "high", caution: "medium", proceed: "low" }[v.decision];
+  return `<div class="card verdict ${esc(v.decision)}"><div class="big"><span class="badge ${label}" style="font-size:15px">${esc(v.decision.toUpperCase())}</span> ${esc(v.headline)}</div>
+    <table style="margin-top:8px">${rows || '<tr><td>No issues found in either source.</td></tr>'}</table>
+    <div class="attr">Sources: ${v.sources.map(esc).join(" + ")}</div></div>`;
+}
+function renderCoingecko(c) {
+  if (!c) return "";
+  if (!c.available) return `<div class="card muted">Coingecko onchain data unavailable.<div class="attr">${esc(c.attribution || "Data by Coingecko API")}</div></div>`;
+  const p = c.topPool;
+  return `<div class="card"><b>Market (Coingecko onchain)</b>
+    <div class="grid">
+      <div>Price<b>${fmtUsd(c.priceUsd)}</b></div>
+      <div>Liquidity<b>${fmtUsd(c.liquidityUsd)}</b></div>
+      <div>24h volume<b>${fmtUsd(c.volume24hUsd)}</b></div>
+      <div>FDV<b>${fmtUsd(c.fdvUsd)}</b></div>
+      <div>GT score<b>${c.gtScore == null ? "n/a" : Math.round(c.gtScore) + "/100"}</b></div>
+      <div>Holders<b>${c.holders?.count == null ? "n/a" : Number(c.holders.count).toLocaleString("en-US")}</b></div>
+      <div>Top 10 hold<b>${c.holders?.top10Percent == null ? "n/a" : c.holders.top10Percent.toFixed(1) + "%"}</b></div>
+      <div>Main pool<b>${p ? esc(p.name || p.dex || "pool") : "none"}</b></div>
+    </div>
+    ${p && p.createdAt ? `<p class="muted">Main pool on ${esc(p.dex || "a DEX")}, created ${esc(new Date(p.createdAt).toISOString().slice(0,16).replace("T"," "))} UTC.</p>` : ""}
+    <div class="attr">${esc(c.attribution)}</div></div>`;
+}
 function renderToken(d) {
-  const name = d.metadata ? `${esc(d.metadata.name)} (${esc(d.metadata.symbol)})` : "Unnamed token";
-  const flags = d.risk.flags.map((f) => `<tr><td><span class="badge ${f.severity === "high" ? "high" : f.severity === "medium" ? "medium" : "low"}">${esc(f.severity)}</span></td><td>${esc(f.detail)}</td></tr>`).join("");
-  const holders = d.topHolders.slice(0, 5).map((h) => `<tr><td>${esc(h.owner ? h.owner.slice(0,4) + "…" + h.owner.slice(-4) : "?")}</td><td>${esc(h.ownerType)}</td><td>${esc(h.percentOfSupply)}%</td></tr>`).join("");
-  let market = "";
-  if (d.market && d.market.listed) {
-    market = `<div class="card"><b>Market</b><br>Price $${esc(d.market.usd)} · 24h ${esc(Number(d.market.change24hPercent ?? 0).toFixed(2))}% · Market cap $${esc(Math.round(d.market.marketCapUsd ?? 0).toLocaleString())}<div class="attr">${esc(d.market.attribution)}</div></div>`;
-  } else if (d.market) {
-    market = `<div class="card muted">Not listed on CoinGecko.<div class="attr">${esc(d.market.attribution)}</div></div>`;
-  }
-  return `<div class="card"><div class="summary">${name}</div>
-    <p>Risk <span class="badge ${esc(d.risk.level)}">${esc(d.risk.level)} · ${esc(d.risk.score)}/100</span></p>
-    <table>${flags || '<tr><td colspan="2">No risk flags found.</td></tr>'}</table></div>
-    ${market}
-    <div class="card"><b>Top holders</b><table><tr><th>Owner</th><th>Type</th><th>Supply</th></tr>${holders}</table>
-    <p class="muted">Supply ${esc(d.supply)} · ${esc(d.program)}${d.activity && d.activity.ageHours != null ? ` · first seen ${esc(d.activity.ageHours)}h ago` : ""}</p></div>
+  const t = d.check;
+  const name = t.metadata ? `${esc(t.metadata.name)} (${esc(t.metadata.symbol)})` : "Unnamed token";
+  const holders = t.topHolders.slice(0, 5).map((h) => `<tr><td>${esc(h.owner ? h.owner.slice(0,4) + "…" + h.owner.slice(-4) : "?")}</td><td>${esc(h.ownerType)}</td><td>${esc(h.percentOfSupply)}%</td></tr>`).join("");
+  return `<div class="card"><div class="summary">${name}</div></div>
+    ${renderVerdict(d.verdict)}
+    ${renderCoingecko(d.coingecko)}
+    <div class="card"><b>On-chain check (Solana RPC)</b> <span class="badge ${esc(t.risk.level)}">${esc(t.risk.level)} · ${esc(t.risk.score)}/100</span>
+    ${holders ? `<table style="margin-top:8px"><tr><th>Top holder</th><th>Type</th><th>Supply</th></tr>${holders}</table>` : ""}
+    <p class="muted">Supply ${esc(t.supply)} · ${esc(t.program)} · mint authority ${t.mintAuthority ? "active" : "none"} · freeze authority ${t.freezeAuthority ? "active" : "none"}${t.activity && t.activity.ageHours != null ? ` · first seen ${esc(t.activity.ageHours)}h ago` : ""}</p></div>
     <div class="card"><details><summary>Raw JSON (what an agent receives)</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details></div>`;
 }
 function renderTx(d) {
@@ -100,7 +127,13 @@ function renderTx(d) {
     <table><tr><th>Fee payer change</th><th></th></tr>${changes || '<tr><td colspan="2">None</td></tr>'}</table>
     <p class="muted">Programs: ${progs}</p>
     ${d.notes.length ? `<p class="muted">${d.notes.map(esc).join("<br>")}</p>` : ""}</div>
+    ${d.priceCheck ? renderPriceCheck(d.priceCheck) : ""}
     <div class="card"><details><summary>Raw JSON (what an agent receives)</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details></div>`;
+}
+function renderPriceCheck(q) {
+  const label = { block: "high", allow: "low", unknown: "medium" }[q.decision];
+  return `<div class="card verdict ${q.decision === "block" ? "avoid" : q.decision === "allow" ? "proceed" : "caution"}"><b>Swap price check</b> <span class="badge ${label}">${esc(q.decision.toUpperCase())}</span>
+    <p>${esc(q.reason)}</p><p class="muted">${esc(q.note || "")}</p><div class="attr">${esc(q.attribution)}</div></div>`;
 }
 </script>
 </body>
