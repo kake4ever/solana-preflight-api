@@ -2,7 +2,7 @@
 // Reports facts and risk flags. It is not investment advice and does not say buy or sell.
 
 import { address, getAddressEncoder, getProgramDerivedAddress } from "@solana/kit";
-import { METADATA_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./known.js";
+import { METADATA_PROGRAM, MINTS, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./known.js";
 import { formatUnits } from "./explain.js";
 
 export const DISCLAIMER =
@@ -89,10 +89,15 @@ export async function checkToken(rpc, mint, { now = Date.now() } = {}) {
   const flags = [];
   const flag = (id, severity, points, detail) => flags.push({ id, severity, points, detail });
 
-  if (info.mintAuthority)
-    flag("mint_authority_active", "high", 30, "Someone can still mint new supply.");
-  if (info.freezeAuthority)
-    flag("freeze_authority_active", "high", 25, "Someone can freeze holders' token accounts.");
+  // Regulated stablecoins keep mint and freeze authority by design; report it without scoring it as a trap.
+  const known = MINTS[mint];
+  if (known?.stablecoin) {
+    if (info.mintAuthority || info.freezeAuthority)
+      flag("issuer_controlled_stablecoin", "info", 0, `${known.symbol} is a centrally issued stablecoin: ${known.issuer} keeps mint and freeze authority, as expected.`);
+  } else {
+    if (info.mintAuthority) flag("mint_authority_active", "high", 30, "Someone can still mint new supply.");
+    if (info.freezeAuthority) flag("freeze_authority_active", "high", 25, "Someone can freeze holders' token accounts.");
+  }
 
   // Token-2022 extensions that change what holders can do.
   const extensions = (info.extensions ?? []).map((e) => e.extension);
@@ -164,7 +169,7 @@ export async function checkToken(rpc, mint, { now = Date.now() } = {}) {
       });
     });
   } catch (err) {
-    flags.push({ id: "holders_unavailable", severity: "info", points: 0, detail: "Holder data was not available from RPC." });
+    flags.push({ id: "holders_unavailable", severity: "info", points: 0, detail: "Holder data was not available from RPC (common for very large tokens on public RPC)." });
   }
   const wallets = holders.filter((h) => h.ownerType === "wallet");
   const top1Wallet = wallets[0]?.percentOfSupply ?? 0;

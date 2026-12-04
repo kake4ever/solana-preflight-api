@@ -97,3 +97,13 @@ test("rejects addresses that are not mints", async () => {
   const missing = await checkToken(fakeRpc(), addr());
   assert.equal(missing.found, false);
 });
+
+test("USDC's issuer authorities are reported as expected, not as a trap", async () => {
+  const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const rpc = fakeRpc({ accounts: { [mint]: mintAccount({ mintAuthority: addr(), freezeAuthority: addr() }) } });
+  const out = await checkToken(rpc, mint, { now: 1764720000000 });
+  const ids = out.risk.flags.map((f) => f.id);
+  assert.ok(ids.includes("issuer_controlled_stablecoin"));
+  assert.ok(!ids.includes("mint_authority_active"));
+  assert.ok(out.risk.score < 20);
+});

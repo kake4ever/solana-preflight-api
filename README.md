@@ -27,7 +27,7 @@ Requires Node 20+.
 
 ```bash
 npm ci
-npm test            # 22 tests, offline
+npm test            # 23 tests, offline
 DEV_FREE=1 npm start  # no paywall, local only; open http://localhost:4021/demo/
 ```
 

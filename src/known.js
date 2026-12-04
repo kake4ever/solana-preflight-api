@@ -24,8 +24,8 @@ export const PROGRAMS = {
 
 export const MINTS = {
   So11111111111111111111111111111111111111112: { symbol: "wSOL", decimals: 9 },
-  EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", decimals: 6 },
-  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", decimals: 6 },
+  EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: "USDC", decimals: 6, issuer: "Circle", stablecoin: true },
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", decimals: 6, issuer: "Tether", stablecoin: true },
 };
 
 export const WSOL_MINT = "So11111111111111111111111111111111111111112";
