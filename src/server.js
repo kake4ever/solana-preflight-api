@@ -59,10 +59,14 @@ class LruCache {
 }
 
 // Reject malformed input BEFORE the paywall, so an agent never pays for a request that cannot succeed.
+// A call that carries a payment is checked before the paywall, so bad input is never charged.
+// A call without a payment always gets the 402 price challenge first (catalog probes and
+// agents reading the price need it), and the input is checked once they pay.
 function validateParam(name, re, label) {
   return (req, res, next) => {
+    const paying = req.get("payment-signature") || req.get("x-payment");
     const v = req.params[name];
-    if (!re.test(v)) return res.status(400).json({ error: "bad_request", message: `Not a valid Solana ${label}.` });
+    if (paying && !re.test(v)) return res.status(400).json({ error: "bad_request", message: `Not a valid Solana ${label}. You were not charged.` });
     next();
   };
 }
@@ -181,7 +185,7 @@ export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacil
   app.get("/llms.txt", (_req, res) => res.type("text/plain").send(llmsTxt(config)));
   app.get("/openapi.json", (_req, res) => res.json(openApi(config)));
 
-  // Validation runs before the paywall.
+  // Validation of paid calls runs before the paywall (see validateParam).
   app.get("/v1/tx/:signature/explain", validateParam("signature", SIGNATURE_RE, "transaction signature"));
   app.get("/v1/token/:mint/check", validateParam("mint", ADDRESS_RE, "mint address"));
   app.use("/v1", rateLimiter({ limit: config.paidLimitPerMinute, windowMs: 60_000 }));

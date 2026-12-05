@@ -47,7 +47,7 @@ Every screen and response that shows Coingecko data carries "Data by Coingecko A
 ## How Solana is used
 
 - **On-chain data:** reads Solana mainnet over JSON-RPC (parsed transactions, mint accounts, Token-2022 extensions, Metaplex metadata, largest token accounts, signature history). A list of RPC URLs falls back node by node when a public node refuses a method.
-- **Payments:** the paid routes use x402 v2 with the official `@x402/*` SDK. An unpaid call gets HTTP 402 with the price in USDC on Solana; the agent signs a USDC transfer, retries and gets the answer. No API key or account. Bad input is rejected before the paywall, and a not-found result is not settled, so the agent isn't charged.
+- **Payments:** the paid routes use x402 v2 with the official `@x402/*` SDK. An unpaid call gets HTTP 402 with the price in USDC on Solana; the agent signs a USDC transfer, retries and gets the answer. No API key or account. An unpaid call always gets the 402 price first; once a payment is attached, bad input is rejected before the payment is verified, and a not-found result is not settled, so the agent isn't charged for either.
 - **Discovery:** paid routes declare x402 Bazaar metadata; `/llms.txt` and `/openapi.json` describe every route for agents.
 
 Two deployments read the same mainnet data:
@@ -72,7 +72,7 @@ Requires Node 20+.
 
 ```bash
 npm ci
-npm test               # 38 tests, offline (fake RPC, fake facilitator, fake Coingecko)
+npm test               # 39 tests, offline (fake RPC, fake facilitator, fake Coingecko)
 cp .env.example .env   # add COINGECKO_API_KEY to enable the Coingecko-based verdict
 DEV_FREE=1 npm start   # no paywall, local only; open http://localhost:4021/demo/
 ```

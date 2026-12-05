@@ -61,13 +61,31 @@ test("free routes describe the service", async () => {
   }
 });
 
-test("bad input gets 400 before any payment is asked", async () => {
+test("bad input with a payment gets 400 and is never verified or charged", async () => {
   const fac = mockFacilitator();
   const app = createApp(loadConfig({ PAY_TO }), { rpc: fakeRpc(), facilitatorClient: fac });
   const { srv, base } = await listen(app);
   try {
-    const r = await fetch(`${base}/v1/token/not-a-mint!/check`);
+    const good = `${base}/v1/token/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/check`;
+    const pr = decode((await fetch(good)).headers.get("payment-required"));
+    const payment = { x402Version: 2, resource: pr.resource, accepted: pr.accepts[0], payload: { transaction: "dGVzdA==" } };
+    const r = await fetch(`${base}/v1/token/not-a-mint!/check`, { headers: { "PAYMENT-SIGNATURE": encode(payment) } });
     assert.equal(r.status, 400);
+    assert.equal(fac.calls.verify, 0);
+    assert.equal(fac.calls.settle ?? 0, 0);
+  } finally {
+    srv.close();
+  }
+});
+
+test("an unpaid probe with a placeholder path still gets the 402 price challenge", async () => {
+  const fac = mockFacilitator();
+  const app = createApp(loadConfig({ PAY_TO }), { rpc: fakeRpc(), facilitatorClient: fac });
+  const { srv, base } = await listen(app);
+  try {
+    const r = await fetch(`${base}/v1/tx/%7Bsignature%7D/explain`);
+    assert.equal(r.status, 402);
+    assert.ok(r.headers.get("payment-required"));
     assert.equal(fac.calls.verify, 0);
   } finally {
     srv.close();
