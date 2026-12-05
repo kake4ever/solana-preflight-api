@@ -336,39 +336,115 @@ ${DISCLAIMER}
 `;
 }
 
+const EXAMPLE_SIGNATURE = "6qTmumstLLdtHWg7CnbrawL4PVpzLpvktvQyfUQAxnNgRSUsPc18ofYY9crzxktxJWNWs8etw1toKWbdbt5NgjY";
+const EXAMPLE_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+// "$0.02" -> "0.020000" (decimal USD, as x-payment-info expects)
+function usdAmount(price) {
+  return Number(String(price).replace(/[^0-9.]/g, "")).toFixed(6);
+}
+
 function openApi(config) {
-  const p402 = { description: "Payment required (x402). See PAYMENT-REQUIRED header." };
+  const p402 = { description: "Payment Required (x402). See the PAYMENT-REQUIRED header." };
+  const json = (description, schema = { type: "object" }) => ({ description, content: { "application/json": { schema } } });
+  const paid = (price) =>
+    config.devFree ? {} : { "x-payment-info": { price: { mode: "fixed", currency: "USD", amount: usdAmount(price) }, protocols: [{ x402: {} }] } };
   return {
     openapi: "3.1.0",
-    info: { title: "Solana Preflight API", version: "0.1.0", description: serviceInfo(config).description },
+    info: {
+      title: "Solana Preflight API",
+      version: "0.1.0",
+      description: serviceInfo(config).description,
+      "x-guidance":
+        "Before an agent buys a Solana token or signs a swap, call GET /agent/token/{mint}/verdict (free) for proceed, caution or avoid with reasons, " +
+        "and GET /agent/quote-check (free) to compare a swap quote with market prices. Paid routes over x402 (USDC on Solana): " +
+        `GET /v1/token/{mint}/check (${config.priceToken}) returns the on-chain token safety check; ` +
+        `GET /v1/tx/{signature}/explain (${config.priceTx}) explains what a confirmed transaction did. ` +
+        "Bad input is rejected before payment and a not-found result is not charged.",
+    },
     servers: [{ url: config.publicBaseUrl }],
     paths: {
       "/v1/tx/{signature}/explain": {
         get: {
+          operationId: "explainTransaction",
           summary: `Explain a Solana transaction (${config.priceTx} via x402)`,
-          parameters: [{ name: "signature", in: "path", required: true, schema: { type: "string" } }],
-          responses: { 200: { description: "Explanation" }, 400: { description: "Bad signature" }, 402: p402, 404: { description: "Not found, not charged" } },
+          tags: ["Paid"],
+          ...paid(config.priceTx),
+          parameters: [
+            {
+              name: "signature",
+              in: "path",
+              required: true,
+              description: "Base58 transaction signature (mainnet)",
+              schema: { type: "string", minLength: 64, maxLength: 90, example: EXAMPLE_SIGNATURE },
+              example: EXAMPLE_SIGNATURE,
+            },
+          ],
+          responses: {
+            200: json("Plain-English summary plus balance changes, programs and transfers"),
+            400: { description: "Bad signature, not charged" },
+            402: p402,
+            404: { description: "Not found, not charged" },
+          },
         },
       },
       "/v1/token/{mint}/check": {
         get: {
+          operationId: "checkToken",
           summary: `Token safety check (${config.priceToken} via x402)`,
-          parameters: [{ name: "mint", in: "path", required: true, schema: { type: "string" } }],
-          responses: { 200: { description: "Check result" }, 400: { description: "Bad mint" }, 402: p402, 404: { description: "Not a mint, not charged" } },
+          tags: ["Paid"],
+          ...paid(config.priceToken),
+          parameters: [
+            {
+              name: "mint",
+              in: "path",
+              required: true,
+              description: "Token mint address (mainnet)",
+              schema: { type: "string", minLength: 32, maxLength: 44, example: EXAMPLE_MINT },
+              example: EXAMPLE_MINT,
+            },
+          ],
+          responses: {
+            200: json("Mint and freeze authority, Token-2022 extensions, metadata, holders, age and risk flags"),
+            400: { description: "Bad mint, not charged" },
+            402: p402,
+            404: { description: "Not a mint, not charged" },
+          },
         },
       },
       "/agent/token/{mint}/verdict": {
         get: {
+          operationId: "tokenVerdict",
           summary: "Free preflight verdict: proceed, caution or avoid, from Solana on-chain facts plus Coingecko onchain data (Data by Coingecko API)",
-          parameters: [{ name: "mint", in: "path", required: true, schema: { type: "string" } }],
-          responses: { 200: { description: "Verdict, on-chain check and Coingecko data" }, 404: { description: "Not a mint" }, 429: { description: "Rate limited" } },
+          tags: ["Free"],
+          security: [],
+          parameters: [
+            { name: "mint", in: "path", required: true, schema: { type: "string", example: EXAMPLE_MINT }, example: EXAMPLE_MINT },
+          ],
+          responses: {
+            200: json("Verdict, on-chain check and Coingecko data"),
+            404: { description: "Not a mint" },
+            429: { description: "Rate limited" },
+          },
         },
       },
       "/agent/quote-check": {
         get: {
+          operationId: "quoteCheck",
           summary: "Free swap quote check against Coingecko onchain prices: allow or block (Data by Coingecko API)",
-          parameters: ["sell", "sellAmount", "buy", "buyAmount", "maxLossPercent"].map((name) => ({ name, in: "query", required: name !== "maxLossPercent", schema: { type: "string" } })),
-          responses: { 200: { description: "Decision and USD values" }, 400: { description: "Bad input" }, 429: { description: "Rate limited" } },
+          tags: ["Free"],
+          security: [],
+          parameters: ["sell", "sellAmount", "buy", "buyAmount", "maxLossPercent"].map((name) => ({
+            name,
+            in: "query",
+            required: name !== "maxLossPercent",
+            schema: { type: "string" },
+          })),
+          responses: {
+            200: json("Decision and USD values"),
+            400: { description: "Bad input" },
+            429: { description: "Rate limited" },
+          },
         },
       },
     },
