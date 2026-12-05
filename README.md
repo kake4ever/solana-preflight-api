@@ -9,8 +9,9 @@ It combines two sources:
 
 Built for the Coingecko API × Superteam **Long Tail** hackathon (AI Agents track). All code in this repository was written during the hackathon, starting 3 Dec 2026.
 
-- Live demo: https://solana-preflight.onrender.com/demo/
+- Live demo: https://solana-preflight.onrender.com/demo/ (payments on Solana devnet, test USDC)
 - Demo video: https://youtu.be/JyT9kXjADm0
+- Production API with real payments: https://solana-preflight-mainnet.onrender.com (USDC on Solana mainnet)
 
 ![Token verdict: a new token gets AVOID](docs/screenshot-verdict.png)
 
@@ -49,7 +50,14 @@ Every screen and response that shows Coingecko data carries "Data by Coingecko A
 - **Payments:** the paid routes use x402 v2 with the official `@x402/*` SDK. An unpaid call gets HTTP 402 with the price in USDC on Solana; the agent signs a USDC transfer, retries and gets the answer. No API key or account. Bad input is rejected before the paywall, and a not-found result is not settled, so the agent isn't charged.
 - **Discovery:** paid routes declare x402 Bazaar metadata; `/llms.txt` and `/openapi.json` describe every route for agents.
 
-The live deployment takes payments on Solana devnet (test USDC) and reads mainnet data.
+Two deployments read the same mainnet data:
+
+| Base URL | Payments | Use it for |
+|---|---|---|
+| https://solana-preflight.onrender.com | Solana devnet, test USDC | trying the x402 flow at no cost (hackathon demo) |
+| https://solana-preflight-mainnet.onrender.com | Solana mainnet, real USDC | production agents: $0.01 per token check, $0.02 per transaction explanation |
+
+Both run on a free plan that sleeps when idle, so the first call after a quiet spell can take up to a minute. `GET /` on either one returns the network, price list and receiving address; `/llms.txt` and `/openapi.json` describe every route.
 
 ## Screenshots
 
