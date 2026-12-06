@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactSvmScheme } from "@x402/svm/exact/server";
+import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
 import { declareDiscoveryExtension } from "@x402/extensions/bazaar";
 
 import { loadConfig } from "./config.js";
@@ -127,17 +131,46 @@ const TOKEN_EXAMPLE = {
   disclaimer: DISCLAIMER,
 };
 
-export function buildRoutes(config) {
-  const accept = (price) => ({
-    scheme: "exact",
-    price,
-    network: config.caip2,
-    payTo: config.payTo,
-    maxTimeoutSeconds: 120,
+export const SERVICE_NAME = "Solana Preflight";
+export const SERVICE_TAGS = ["solana", "token-safety", "transactions", "trading", "defi"];
+
+// What an agent sees in the body of a 402 when it calls a paid route without paying.
+// The price itself is in the PAYMENT-REQUIRED header; this body tells a confused agent what to do next.
+function unpaidBody(config) {
+  return () => ({
+    contentType: "application/json",
+    body: {
+      error: "payment_required",
+      message:
+        "This route costs USDC per call over x402 v2. Read the PAYMENT-REQUIRED header, sign the payment with an x402 client " +
+        "(for example @x402/fetch), and retry with the PAYMENT-SIGNATURE header. Bad input and not-found results are not charged.",
+      networks: [config.paymentNetwork, ...(config.payToBase ? [config.baseCaip2] : [])],
+      freeRoutes: {
+        verdict: `${config.publicBaseUrl}/agent/token/{mint}/verdict`,
+        quoteCheck: `${config.publicBaseUrl}/agent/quote-check`,
+      },
+      docs: `${config.publicBaseUrl}/llms.txt`,
+    },
   });
+}
+
+export function buildRoutes(config) {
+  const accept = (price) => {
+    const options = [{ scheme: "exact", price, network: config.caip2, payTo: config.payTo, maxTimeoutSeconds: 120 }];
+    if (config.payToBase) options.push({ scheme: "exact", price, network: config.baseCaip2, payTo: config.payToBase, maxTimeoutSeconds: 120 });
+    return options;
+  };
+  const meta = {
+    mimeType: "application/json",
+    serviceName: SERVICE_NAME,
+    tags: SERVICE_TAGS,
+    iconUrl: `${config.publicBaseUrl}/icon.png`,
+    unpaidResponseBody: unpaidBody(config),
+  };
   return {
     "GET /v1/tx/:signature/explain": {
-      accepts: [accept(config.priceTx)],
+      ...meta,
+      accepts: accept(config.priceTx),
       description:
         "Explain a Solana transaction in plain English and structured JSON: type (swap, transfer, mint...), who paid what, net balance changes, programs used, fee and status. Not charged if the transaction is not found.",
       mimeType: "application/json",
@@ -152,7 +185,8 @@ export function buildRoutes(config) {
       }),
     },
     "GET /v1/token/:mint/check": {
-      accepts: [accept(config.priceToken)],
+      ...meta,
+      accepts: accept(config.priceToken),
       description:
         "Pre-trade safety check for a Solana token mint: mint and freeze authority, Token-2022 risk extensions, metadata mutability, top-holder concentration, age, and a 0-100 risk score with flags. On-chain facts only, not advice.",
       mimeType: "application/json",
@@ -184,6 +218,7 @@ export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacil
   app.get("/", (_req, res) => res.json(serviceInfo(config)));
   app.get("/llms.txt", (_req, res) => res.type("text/plain").send(llmsTxt(config)));
   app.get("/openapi.json", (_req, res) => res.json(openApi(config)));
+  app.get("/icon.png", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "icon.png")));
 
   // Validation of paid calls runs before the paywall (see validateParam).
   app.get("/v1/tx/:signature/explain", validateParam("signature", SIGNATURE_RE, "transaction signature"));
@@ -193,6 +228,7 @@ export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacil
   if (!config.devFree) {
     const facilitator = facilitatorClient ?? new HTTPFacilitatorClient({ url: config.facilitatorUrl });
     const server = new x402ResourceServer(facilitator).register(config.caip2, new ExactSvmScheme());
+    if (config.payToBase) server.register(config.baseCaip2, new ExactEvmScheme());
     app.use(paymentMiddleware(routes, server, undefined, undefined, syncFacilitatorOnStart));
   } else {
     console.warn("[preflight] DEV_FREE=1: paywall is OFF. Never run this way in public.");
@@ -265,13 +301,89 @@ export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacil
     if (!okMint(sell) || !okMint(buy) || !(sellAmount > 0) || !(buyAmount > 0))
       return res.status(400).json({ error: "bad_request", message: "Need sell, sellAmount, buy, buyAmount (mint addresses or SOL, positive amounts)." });
     try {
-      const prices = await fetchOnchainPrices([priceMint(sell), priceMint(buy)], config, fetchImpl);
-      if (!prices) return res.status(503).json({ error: "coingecko_not_configured" });
-      res.json({ ...checkQuote({ sell, sellAmount, buy, buyAmount, maxLossPercent: maxLoss(req.query.maxLossPercent) }, prices), attribution: COINGECKO_ATTRIBUTION });
+      const out = await quoteCheck({ sell, sellAmount, buy, buyAmount, maxLossPercent: req.query.maxLossPercent });
+      if (out.error) return res.status(503).json(out);
+      res.json(out);
     } catch (err) {
       sendError(res, err);
     }
   });
+
+  // Remote MCP server (Streamable HTTP, stateless) with the free tools, so agents can add Preflight
+  // from MCP directories without a wallet. Paid tools need a wallet, so they live in the local
+  // stdio server (bin/preflight-mcp.js), which pays over x402 with the user's own key.
+  async function quoteCheck({ sell, sellAmount, buy, buyAmount, maxLossPercent }) {
+    const prices = await fetchOnchainPrices([priceMint(sell), priceMint(buy)], config, fetchImpl);
+    if (!prices) return { error: "coingecko_not_configured" };
+    return { ...checkQuote({ sell, sellAmount, buy, buyAmount, maxLossPercent: maxLoss(maxLossPercent) }, prices), attribution: COINGECKO_ATTRIBUTION };
+  }
+  const mintOrSol = z.string().refine((m) => m === "SOL" || ADDRESS_RE.test(m), "a Solana mint address or SOL");
+  function buildMcpServer() {
+    const mcp = new McpServer({ name: "solana-preflight", version: "0.2.0" });
+    const asText = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] });
+    mcp.registerTool(
+      "token_verdict",
+      {
+        title: "Solana token verdict (free)",
+        description:
+          "Before buying a Solana token, get proceed / caution / avoid with reasons from on-chain facts (authorities, holders, age) and Coingecko onchain market data (liquidity, pools, trust score). Not financial advice.",
+        inputSchema: { mint: z.string().regex(ADDRESS_RE).describe("Token mint address on Solana mainnet") },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+      },
+      async ({ mint }) => {
+        const out = await agentToken(mint);
+        return asText(out.body);
+      },
+    );
+    mcp.registerTool(
+      "quote_check",
+      {
+        title: "Swap quote check (free)",
+        description:
+          "Before signing a Solana swap, compare what you give and what you get at Coingecko onchain prices. Returns allow or block and the percentage worse than market.",
+        inputSchema: {
+          sell: mintOrSol.describe("Mint you give, or SOL"),
+          sellAmount: z.number().positive().describe("Amount you give, in whole tokens"),
+          buy: mintOrSol.describe("Mint you get, or SOL"),
+          buyAmount: z.number().positive().describe("Amount you get, in whole tokens"),
+          maxLossPercent: z.number().min(0).max(100).optional().describe("Block above this loss vs market (default 3)"),
+        },
+        annotations: { readOnlyHint: true, openWorldHint: true },
+      },
+      async (args) => asText(await quoteCheck(args)),
+    );
+    mcp.registerTool(
+      "paid_endpoints",
+      {
+        title: "Paid x402 endpoints",
+        description:
+          "List the pay-per-call endpoints (on-chain token safety check, transaction explainer), their USDC prices and how to pay over x402. Use the local MCP server or any x402 client to call them.",
+        inputSchema: {},
+        annotations: { readOnlyHint: true },
+      },
+      async () => asText({ ...serviceInfo(config), localMcp: "npx -y github:kake4ever/solana-preflight-api (set PREFLIGHT_KEYPAIR_FILE to pay)" }),
+    );
+    return mcp;
+  }
+  app.post("/mcp", demoLimit, express.json({ limit: "100kb" }), async (req, res) => {
+    const mcp = buildMcpServer();
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => {
+      transport.close();
+      mcp.close();
+    });
+    try {
+      await mcp.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      console.error("[preflight] mcp", err?.message ?? err);
+      if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal error" }, id: null });
+    }
+  });
+  const mcpMethodNotAllowed = (_req, res) =>
+    res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed. POST JSON-RPC to /mcp." }, id: null });
+  app.get("/mcp", mcpMethodNotAllowed);
+  app.delete("/mcp", mcpMethodNotAllowed);
 
   app.get("/demo/api/tx/:signature", demoLimit, validateParam("signature", SIGNATURE_RE, "transaction signature"), async (req, res) => {
     try {
@@ -297,6 +409,12 @@ export function createApp(config, { rpc, facilitatorClient, fetchImpl, syncFacil
 
 // ---- descriptions --------------------------------------------------------
 
+function paymentOptions(config) {
+  const opts = [{ network: config.caip2, networkName: config.paymentNetwork, asset: "USDC", payTo: config.devFree ? null : config.payTo }];
+  if (config.payToBase) opts.push({ network: config.baseCaip2, networkName: config.paymentNetwork === "solana-mainnet" ? "base" : "base-sepolia", asset: "USDC", payTo: config.payToBase });
+  return opts;
+}
+
 function serviceInfo(config) {
   return {
     name: "Solana Preflight API",
@@ -307,6 +425,7 @@ function serviceInfo(config) {
       networkName: config.paymentNetwork,
       asset: "USDC",
       payTo: config.devFree ? null : config.payTo,
+      options: paymentOptions(config),
     },
     endpoints: [
       { method: "GET", path: "/v1/tx/{signature}/explain", price: config.priceTx },
@@ -314,6 +433,12 @@ function serviceInfo(config) {
     ],
     chargedOnlyOnSuccess: true,
     docs: { openapi: `${config.publicBaseUrl}/openapi.json`, llms: `${config.publicBaseUrl}/llms.txt`, demo: `${config.publicBaseUrl}/demo/` },
+    mcp: {
+      remote: `${config.publicBaseUrl}/mcp`,
+      remoteTools: ["token_verdict", "quote_check", "paid_endpoints"],
+      local: "npx -y github:kake4ever/solana-preflight-api",
+      localPaidTools: ["token_check", "explain_transaction"],
+    },
     disclaimer: DISCLAIMER,
   };
 }
@@ -321,7 +446,7 @@ function serviceInfo(config) {
 function llmsTxt(config) {
   return `# Solana Preflight API
 
-> Pay-per-call tools for AI agents working on Solana. Payment: x402 v2, USDC on ${config.paymentNetwork} (${config.caip2}). No API key or account.
+> Pay-per-call tools for AI agents working on Solana. Payment: x402 v2, USDC on ${config.paymentNetwork} (${config.caip2})${config.payToBase ? ` or on Base (${config.baseCaip2})` : ""}. No API key or account.
 
 ## Endpoints
 - GET ${config.publicBaseUrl}/v1/tx/{signature}/explain (${config.priceTx}): plain-English and JSON explanation of a transaction: type, net balance changes, programs, fee, status.
@@ -330,6 +455,10 @@ function llmsTxt(config) {
 ## Free preflight agent (Solana on-chain + Coingecko onchain data, rate-limited, not paywalled)
 - GET ${config.publicBaseUrl}/agent/token/{mint}/verdict: proceed / caution / avoid, with every reason tagged by source (Solana on-chain or Coingecko) and the figure behind it. Uses Coingecko liquidity, pools, GT score, holder distribution and honeypot data. Data by Coingecko API.
 - GET ${config.publicBaseUrl}/agent/quote-check?sell={mint|SOL}&sellAmount=&buy={mint|SOL}&buyAmount=&maxLossPercent=3: allow or block a swap quote by comparing both sides with Coingecko onchain prices. Data by Coingecko API.
+
+## MCP
+- Remote MCP server (Streamable HTTP, free tools token_verdict and quote_check): ${config.publicBaseUrl}/mcp
+- Local MCP server with the paid tools, paying from your own Solana wallet: npx -y github:kake4ever/solana-preflight-api (set PREFLIGHT_KEYPAIR_FILE)
 
 ## How to pay
 Call the endpoint. You get HTTP 402 with payment requirements. Sign the USDC payment with an x402 client (for example @x402/fetch with an SVM signer) and retry with the PAYMENT-SIGNATURE header.
@@ -357,8 +486,10 @@ function openApi(config) {
     openapi: "3.1.0",
     info: {
       title: "Solana Preflight API",
-      version: "0.1.0",
+      version: "0.2.0",
       description: serviceInfo(config).description,
+      ...(config.contactEmail ? { contact: { email: config.contactEmail } } : {}),
+      "x-agentcash-guidance": { llmsTxtUrl: `${config.publicBaseUrl}/llms.txt` },
       "x-guidance":
         "Before an agent buys a Solana token or signs a swap, call GET /agent/token/{mint}/verdict (free) for proceed, caution or avoid with reasons, " +
         "and GET /agent/quote-check (free) to compare a swap quote with market prices. Paid routes over x402 (USDC on Solana): " +

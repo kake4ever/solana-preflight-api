@@ -59,6 +59,22 @@ Two deployments read the same mainnet data:
 
 Both run on a free plan that sleeps when idle, so the first call after a quiet spell can take up to a minute. `GET /` on either one returns the network, price list and receiving address; `/llms.txt` and `/openapi.json` describe every route.
 
+## Use it from an AI agent
+
+**Any x402 client:** call a paid route, read the 402 `PAYMENT-REQUIRED` header, sign the USDC payment and retry. `/llms.txt` and `/openapi.json` describe every route.
+
+**MCP, remote (free tools, no wallet):** add `https://preflight.axeldren.com/mcp` as a Streamable HTTP server. Tools: `token_verdict`, `quote_check`, `paid_endpoints`.
+
+**MCP, local (free and paid tools):** the paid tools pay per call from a wallet you control. Use a dedicated wallet holding a few cents of USDC on Solana; the facilitator pays the network fee, and any single payment above `PREFLIGHT_MAX_USD` (default $0.05) is refused.
+
+```bash
+claude mcp add solana-preflight -e PREFLIGHT_KEYPAIR_FILE=/path/to/agent-wallet.json -- npx -y github:kake4ever/solana-preflight-api
+```
+
+Tools: `token_verdict` and `quote_check` (free), `token_check` ($0.01) and `explain_transaction` ($0.02).
+
+**Pay on Base instead of Solana (optional):** when the server sets `PAY_TO_BASE`, every paid route also accepts the same price in USDC on Base, so agents with an EVM wallet can pay too.
+
 ## Screenshots
 
 | | |
@@ -72,7 +88,7 @@ Requires Node 20+.
 
 ```bash
 npm ci
-npm test               # 39 tests, offline (fake RPC, fake facilitator, fake Coingecko)
+npm test               # 44 tests, offline (fake RPC, fake facilitator, fake Coingecko)
 cp .env.example .env   # add COINGECKO_API_KEY to enable the Coingecko-based verdict
 DEV_FREE=1 npm start   # no paywall, local only; open http://localhost:4021/demo/
 ```
@@ -102,7 +118,9 @@ src/explain.js        transaction explainer
 src/rpc.js            read-only Solana JSON-RPC client with fallback
 public/index.html     demo page
 scripts/preflight-agent.js   GO / NO-GO agent for a planned swap
-scripts/try-paid-call.js     devnet x402 buyer
+scripts/try-paid-call.js     x402 buyer (devnet, or --mainnet with a $0.05 cap)
+scripts/new-throwaway-wallet.js  makes a test wallet file for paid calls
+bin/preflight-mcp.js         local MCP server (stdio), free and paid tools
 test/                 node:test suite
 ```
 

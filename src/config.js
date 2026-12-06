@@ -6,6 +6,12 @@ export const NETWORKS = {
   "solana-mainnet": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
 };
 
+// Optional second payment option: USDC on Base for EVM-wallet agents (most x402 buyers today).
+export const BASE_NETWORKS = {
+  "solana-devnet": "eip155:84532", // Base Sepolia while testing
+  "solana-mainnet": "eip155:8453", // Base mainnet
+};
+
 const DEFAULT_FACILITATOR = {
   "solana-devnet": "https://x402.org/facilitator",
   "solana-mainnet": "https://facilitator.payai.network",
@@ -22,6 +28,12 @@ export function loadConfig(env = process.env) {
     );
   }
   if (devFree && paymentNetwork === "solana-mainnet") throw new Error("DEV_FREE=1 is not allowed with solana-mainnet.");
+  const payToBase = (env.PAY_TO_BASE ?? "").trim();
+  if (payToBase && !/^0x[0-9a-fA-F]{40}$/.test(payToBase)) {
+    throw new Error("PAY_TO_BASE must be a public EVM address (0x followed by 40 hex characters), or left empty.");
+  }
+  const contactEmail = (env.CONTACT_EMAIL ?? "").trim();
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) throw new Error("CONTACT_EMAIL is not an email address.");
   return {
     port: Number(env.PORT ?? 4021),
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? `http://localhost:${env.PORT ?? 4021}`).replace(/\/$/, ""),
@@ -29,6 +41,10 @@ export function loadConfig(env = process.env) {
     caip2: NETWORKS[paymentNetwork],
     facilitatorUrl: env.FACILITATOR_URL ?? DEFAULT_FACILITATOR[paymentNetwork],
     payTo,
+    // Base is off unless PAY_TO_BASE is set. Same facilitator (PayAI supports Base exact v2, no API key).
+    payToBase: devFree ? "" : payToBase,
+    baseCaip2: BASE_NETWORKS[paymentNetwork],
+    contactEmail,
     devFree,
     // The data the API explains is read from this RPC. Payments and data can use different clusters:
     // e.g. pay on devnet while testing, but explain mainnet transactions.
