@@ -119,6 +119,7 @@ src/rpc.js            read-only Solana JSON-RPC client with fallback
 public/index.html     demo page
 scripts/preflight-agent.js   GO / NO-GO agent for a planned swap
 scripts/try-paid-call.js     x402 buyer (devnet, or --mainnet with a $0.05 cap)
+scripts/new-throwaway-wallet.js  makes a test wallet file for paid calls
 bin/preflight-mcp.js         local MCP server (stdio), free and paid tools
 test/                 node:test suite
 ```

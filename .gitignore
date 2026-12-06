@@ -2,3 +2,6 @@ node_modules/
 .env
 *.json.key
 devnet-buyer.json
+throwaway*.json
+*-buyer.json
+agent-wallet*.json
